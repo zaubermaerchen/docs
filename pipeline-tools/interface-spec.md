@@ -3,7 +3,7 @@
 - 状態: **draft**。sigtap を参照実装として実装・検証した後に、v1 として正式に確定する。確定までは、内容が予告なく変わりうる。
 - 対象ツール: pipewisp、khsier、dam、outage、sluice、および今後追加するツール（sigtap、counter など）
 - 根拠資料: [`implementation-status.md`](implementation-status.md)（2026-12-06 時点の既存ツールの調査）
-- 版: draft r2（2026-12-06）。変更点は末尾の「改訂履歴」を参照
+- 版: draft r3（2026-12-06）。変更点は末尾の「改訂履歴」を参照
 
 ## 0. この文書について
 
@@ -161,9 +161,13 @@
 | 作成失敗 | 2 で終了する（MUST） |
 | 親ディレクトリ | 作成しない（MUST NOT） |
 | パーミッション | 0644 を要求し、プロセスの umask に従う（SHOULD） |
-| 削除 | ツールが制御できる終了経路（正常終了、下流切断、終了用シグナルによる終了、実行時エラー）ではすべて、終了する前に削除を試みる（MUST）。終了用シグナルによる終了では、C4.3 に従い、ブロックしている I/O を待たずに削除する。ただし、削除する時点でパスにあるもの（シンボリックリンクを含む）が自分の作成したファイルと異なると判断できる場合は、削除しない（SHOULD）。この判定はベストエフォートでよい |
-| 削除の失敗 | 削除に失敗した場合は、標準エラー出力に警告する（SHOULD）。終了コードや、シグナルによる終了かどうかは変えない（SHOULD）。PID ファイルの削除は後始末であり、ツールの本来の結果ではないため |
+| 削除 | ツールが制御できる終了経路（正常終了、下流切断、終了用シグナルによる終了、実行時エラー）ではすべて、終了する前に削除を試みる（MUST）。exec による置き換えの前にも削除する（下の「exec による置き換え」）。終了用シグナルによる終了では、C4.3 に従い、ブロックしている I/O を待たずに削除する。ただし、削除する時点でパスにあるもの（シンボリックリンクを含む）が自分の作成したファイルと異なると判断できる場合は、削除しない（SHOULD）。この判定はベストエフォートでよい |
+| 削除の失敗 | 削除に失敗した場合は、標準エラー出力に警告する（SHOULD）。終了コードや、シグナルによる終了かどうかは変えない（SHOULD）。PID ファイルの削除は後始末であり、ツールの本来の結果ではないため。ただし exec の前の削除については、下の「exec による置き換え」に従う |
 | 異常終了 | SIGKILL、クラッシュ、電源断などでは PID ファイルが残る。これは許容する |
+| 作成と終了の同期 | 終了用シグナルによる終了が PID ファイルの作成と並行して起きても、作成した PID ファイルの削除を試みずに終了してはならない（MUST）。終了が先に始まった場合は作成しない。作成が先に完了した場合は、登録済みのハンドルで、終了する前に削除を試みる。削除に失敗した場合は「削除の失敗」に従う（ファイルは残りうる）。この同期のために、ブロックしている I/O を待ってはならない（C4.3） |
+| exec による置き換え | `exec` で自分を別のプログラムに置き換える場合は、置き換える前に削除する（MUST）。exec の後も PID は変わらないので、PID ファイルが残ると、制御シグナルを扱わない別のプログラムを指すことになり、送られたシグナルでそのプログラムが予期せず終了しうるため。削除に失敗し、自分の作成した PID ファイルが残っている可能性がある場合（権限のエラーなど）は、exec を中止し、標準エラー出力に診断を書いて 1 で終了する（MUST）。exec を続行してよいのは、削除に成功した場合と、パスにすでに何もなかった場合だけとする。パスが別のものに置き換えられていた場合（シンボリックリンクを含む）も、exec を中止する。置き換え先が、移動された元の PID ファイルを指すシンボリックリンクなどであれば、パスから自分の PID を読めてしまうため |
+| パスの解決 | 相対パスは、ツールの起動時の作業ディレクトリを基準に解決する（MUST）。ツールが初期化の途中で作業ディレクトリを変える場合も、作成と削除は起動時の作業ディレクトリを基準にした場所を対象にする。パスの解決は起動前検証で行う（SHOULD）。空のパスが指定された場合は、起動前検証の誤りとして 2 で終了する（MUST）。指定の有無は値とは別に判定し、空の値を未指定として扱ってはならない |
+| 対応 OS | Unix 系 OS のみ。それ以外の OS で `--pidfile` が指定された場合は、起動前検証の誤りとして 2 で終了する（MUST）。この判定は、シグナルの監視などの副作用を始める前に行う（MUST。C3）。その OS の `--describe` では、PID ファイルを未対応として示す（SHOULD） |
 | ロック | v1 では行わない |
 | 利用条件 | 制御シグナルを使うかどうかに関わらず指定できる（MUST）。終了やリソースの確認など、PID の用途は制御シグナルに限らないため |
 | メタ情報 | `--help`、`--version`、`--describe` と一緒に指定されても作成しない（C1） |
@@ -360,84 +364,116 @@ func reraise(sig syscall.Signal) {
 
 ### G6. `--pidfile`（O1）
 
+O1 のうちファイルの作成と削除は、ライブラリ [lapid](https://github.com/zaubermaerchen/lapid)（`github.com/zaubermaerchen/lapid`）を参照実装とする。API、エラー、対応 OS、手順の詳細は [lapid の仕様](https://github.com/zaubermaerchen/lapid/blob/main/docs/SPEC.md) を参照する。ここには、ツールから使うときの要点と、lapid がそう実装している理由だけを残す。
+
+ツールから使う手順は次のとおりとする。
+
+**1. 起動前検証（副作用の前）**
+
 ```go
-// ErrNotOwned は、パスにあるものが自分の作成した PID ファイルではなくなっていたことを示す。
-var ErrNotOwned = errors.New("pidfile: path no longer refers to the file created by this process")
-
-type PIDFile struct {
-	path string
-	f    *os.File // 削除するまで開いたままにする（下の注を参照）
-	once sync.Once
-	err  error
-}
-
-func Create(path string) (*PIDFile, error) {
-	dir := filepath.Dir(path)
-	var tmp string
-	var f *os.File
-	var err error
-	for i := 0; i < 10; i++ { // ランダムな一時ファイル名で O_EXCL 作成
-		tmp = filepath.Join(dir, fmt.Sprintf(".%s.%d.%x.tmp", filepath.Base(path), os.Getpid(), rand.Uint64()))
-		f, err = os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644) // umask が適用される
-		if !errors.Is(err, fs.ErrExist) {
-			break
-		}
+// メタ情報オプション（--help、--version、--describe）は C1 に従って先に処理し、PID ファイルは作らない。
+if opts.PIDFileSet { // 指定の有無は値とは別に保持する（--pidfile "" を未指定と区別するため）
+	if opts.PIDFile == "" {
+		return usageError("--pidfile requires a non-empty path") // 2 で終了（O1「パスの解決」）
 	}
+	if !pidfileSupported { // ツール側のビルド制約で定義する定数（下の注を参照）
+		return usageError("--pidfile is not supported on this platform") // 2 で終了（O1「対応 OS」）
+	}
+	abs, err := filepath.Abs(opts.PIDFile) // 起動時の作業ディレクトリで解決する（O1「パスの解決」）
 	if err != nil {
-		return nil, err
+		return usageError(err)
 	}
-	defer os.Remove(tmp) // 成功しても失敗しても一時ファイルの名前は消す
-	if _, err := fmt.Fprintf(f, "%d\n", os.Getpid()); err != nil {
-		f.Close()
-		return nil, err
-	}
-	// link(2) は、リンク先が存在すれば EEXIST で失敗する。上書き禁止と公開がアトミックに行われる
-	if err := os.Link(tmp, path); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return &PIDFile{path: path, f: f}, nil
-}
-
-// Remove は PID ファイルを削除する。何度呼んでも、複数の goroutine から同時に呼んでも安全で、
-// 2回目以降は1回目と同じ結果を返す。すでに存在しない場合は nil を返す。
-func (p *PIDFile) Remove() error {
-	p.once.Do(func() {
-		defer p.f.Close()
-		created, err := p.f.Stat()
-		if err != nil {
-			p.err = err
-			return
-		}
-		current, err := os.Lstat(p.path) // シンボリックリンクへの置き換えも検出する
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return
-		case err != nil:
-			p.err = err
-		case !os.SameFile(created, current):
-			p.err = ErrNotOwned
-		default:
-			// 比較と削除の間の競合は残る（ベストエフォート。O1 の前提を参照）
-			if err := os.Remove(p.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				p.err = err
-			}
-		}
-	})
-	return p.err
+	opts.PIDFile = abs // 以後、作業ディレクトリを変えても影響を受けない
 }
 ```
 
-- **作成したファイルは、削除するまで開いたままにする**。`os.SameFile` はデバイス番号と inode 番号で比較する。ファイルを閉じてしまうと、PID ファイルが他人に削除されたときに inode が解放され、同じパスに作り直されたファイルが同じ inode 番号を再利用することがある。この場合、他人のファイルを自分のものと誤判定して削除してしまう。開いたままにしておけば、削除されても inode は解放されないので、番号は再利用されない。
-  - 閉じてから `os.Stat` の結果を保存しておく方式では、実際に他人のファイルを削除してしまうことを ext4 上で確認した。開いたままにする方式では削除しないことを確認した。
-  - Go の `os.OpenFile` は CLOEXEC を付けて開くので、開いたままにしても子プロセスには引き継がれない（C7）。
-- **`os.Stat` ではなく `os.Lstat` で比較する**。`os.Stat` はシンボリックリンクをたどるので、PID ファイルが「自分のファイルを指すシンボリックリンク」に置き換えられていても同じファイルと判定してしまう。`os.Lstat` ならディレクトリ項目そのものを比較できる。
-- **`Remove` はエラーを返し、扱いは呼び出し側の CLI が決める**。O1 に従えば、`ErrNotOwned` やその他のエラーは標準エラー出力に警告し、終了コードは変えない。ライブラリはエラーを握り潰さない。
-- **`Remove` は何度呼んでも安全にする**（`sync.Once`）。正常終了の経路（`run` の `defer`）と、終了用シグナルの経路（G2 の `cleanup`）の両方から呼ばれるため。並行に呼ばれた場合、後の呼び出しは先の呼び出しが終わるまで待ってから同じ結果を返す。削除はファイルシステムの操作だけで、C4.3 の「ブロックしている I/O」には当たらない。
-- `os.CreateTemp` は 0600 でファイルを作るため、O1 のパーミッション（0644 と umask）を満たさない。`os.OpenFile` で 0644 を指定する。
-- `os.Chmod(0644)` を後から呼ぶと umask の制限を上書きしてしまうので、使わない。
-- ハードリンクをサポートしないファイルシステム（FAT、一部の FUSE）では `os.Link` が失敗する。その場合は作成失敗として 2 で終了する。
-- PID ファイルの作成と削除を行うライブラリは、シグナル処理を持たない。いつ作成・削除するかは、各ツールのライフサイクル管理が決める。
+- `pidfileSupported` は、ツール側で `//go:build unix` のファイルに `const pidfileSupported = true`、`//go:build !unix` のファイルに `false` を置いて定義する。`lapid.Create` の `errors.ErrUnsupported` で初めて判定すると、シグナルの監視を始めた後になり、起動前検証の範囲を過ぎる。`ErrUnsupported` の処理は、念のための保険として残す。
+
+**2. 作成と終了の同期**
+
+PID ファイルの作成と、終了用シグナルによる削除を、1つのロックで同期する。ロックの中では、ファイル操作だけを行い、主処理の I/O は行わない（C4.3）。
+
+```go
+type pidLifecycle struct {
+	mu          sync.Mutex
+	terminating bool
+	pf          *lapid.File // Remove を呼ぶまで保持し続ける
+}
+
+// publish は、終了処理がまだ始まっていなければ PID ファイルを作成して登録する。
+// 終了が先に始まっていれば、何も作らずに false を返す。
+func (l *pidLifecycle) publish(path string) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.terminating {
+		return false, nil
+	}
+	pf, err := lapid.Create(path)
+	if err != nil {
+		return false, err
+	}
+	l.pf = pf
+	return true, nil
+}
+
+// end は終了処理を開始し、登録済みの PID ファイルを削除する。何度呼んでもよい。
+// 正常終了の経路、終了用シグナルの経路（G2 の cleanup）、exec の前の、すべてから呼ぶ。
+func (l *pidLifecycle) end() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.terminating = true
+	if l.pf == nil {
+		return nil
+	}
+	return l.pf.Remove() // 2回目以降は、初回の結果が返る（lapid §5.3）
+}
+```
+
+起動の順序:
+
+1. 制御シグナルを購読する。
+2. 終了用シグナルを購読し、`cleanup` から `end` を呼ぶようにする（G2）。**この順序が重要である**。`publish` より前に終了用シグナルを捕捉できる状態にしておかないと、その間に届いた終了用シグナルで、Go の既定動作により PID ファイルを残したまま終了しうる。
+3. `--pidfile` が指定されている場合（`opts.PIDFileSet` が真の場合）に限り、`publish` を呼ぶ。未指定なら `publish` を呼ばずに手順4へ進む（`end` は登録済みのハンドルがなければ何もしない）。エラーなら 2 で終了する（O1「作成失敗」）。`false`（終了が先に始まった）なら、何もせずに終了処理の完了を待つ。
+4. 主処理を始める。
+
+この構成では、次のどちらの順序でも、作成した PID ファイルの削除を試みずに終了することはない（削除自体が失敗した場合は O1「削除の失敗」に従い、ファイルは残りうる）。
+
+- 終了用シグナルが `publish` より先: `end` が `terminating` を立てるので、`publish` は作成しない。
+- `publish` が先: `end` はロックを取った時点で、登録済みのハンドルで削除を試みる。`publish` の途中に届いた場合は、`publish` が終わるまで待ってから削除する。待つのは `lapid.Create` のファイル操作だけで、主処理の I/O ではない。
+
+**3. 正常終了と exec の前の削除**
+
+```go
+// 正常終了: 警告だけで、終了コードは変えない（O1「削除の失敗」）
+if err := lc.end(); err != nil {
+	warn("pidfile: %v", err)
+}
+
+// exec の前: 自分の PID ファイルが残りうる場合は exec を中止する（O1「exec による置き換え」）
+if err := lc.end(); err != nil {
+	if !errors.Is(err, lapid.ErrMissing) {
+		warn("pidfile: %v; not executing %s", err, argv[0])
+		return 1
+	}
+	warn("pidfile: %v", err) // パスに何もなかった。exec を続行する
+}
+return syscall.Exec(argv0, argv, env)
+```
+
+- exec を続行するのは、削除に成功した場合（`nil`）と `lapid.ErrMissing`（パスに何もなかった）の場合だけとする。`lapid.ErrNotOwned`（パスが別のものに置き換えられていた）でも中止する。たとえば元の PID ファイルが別名に移され、パスがそれを指すシンボリックリンクに置き換えられていると、`Remove` は `ErrNotOwned` を返すが、パスからは自分の PID を読めてしまう。その他のエラー（`Lstat` や削除の権限のエラーなど）でも、自分のファイルが残っている可能性があるので中止する。
+
+ツール側の注意:
+
+- `*lapid.File` は `Remove` を呼ぶまで保持し続ける。到達不能になると中のファイルが閉じられ、下の「開いたままにする」理由が失われる。上の例では `pidLifecycle` が保持している。
+
+lapid の実装上の判断とその理由:
+
+- **公開には `link(2)` を使う**。一時ファイルに書いてから `link(2)` で結ぶと、リンク先が存在すれば `EEXIST` で失敗するので、上書きの禁止と「書きかけが見えない公開」が1回の操作で実現できる。POSIX の標準なので、Linux と macOS で同じコードになる。
+- **作成したファイルは、削除するまで開いたままにする**。`os.SameFile` はデバイス番号と inode 番号で比較する。ファイルを閉じてしまうと、PID ファイルが他人に削除されたときに inode が解放され、同じパスに作り直されたファイルが同じ inode 番号を再利用することがあり、他人のファイルを自分のものと誤判定して削除してしまう。開いたままにしておけば、削除されても inode は解放されない。閉じる方式で実際に誤削除が起きることを ext4 で確認した。
+- **`os.Stat` ではなく `os.Lstat` で比較する**。`os.Stat` はシンボリックリンクをたどるので、PID ファイルが「自分のファイルを指すシンボリックリンク」に置き換えられていても同じファイルと判定してしまう。
+- **`Remove` は何度・並行に呼ばれても安全で、エラーを返す**。正常終了とシグナルの両方の経路から呼ばれるため。エラーをどう扱うかは CLI が決める。
+- **一時ファイルは `os.OpenFile` で 0644 を指定して作る**。`os.CreateTemp` は 0600 で作るので O1 のパーミッションを満たさず、後から `os.Chmod` すると umask の制限を上書きしてしまう。
+- **Windows はサポートしない**。Go の `os.OpenFile` は Windows では FILE_SHARE_DELETE を付けずに開くので（Go 1.24.7 の標準ライブラリで確認）、開いたままのファイルを削除できない。
 
 ---
 
@@ -500,12 +536,13 @@ func (p *PIDFile) Remove() error {
 - khsier、dam、outage、sluice は、現状では終了用シグナルを捕捉しておらず、Go の既定動作でシグナルによる終了をしている（§2）。PID ファイルを削除するために終了用シグナルを捕捉する場合は、後始末の後に re-raise する（G2）。そうすれば、親から見た終了の種類は現状と変わらない（非破壊）。
 - re-raise せずに `exit(128+n)` で終了すると、これらの4ツールでは破壊的変更になる。
 - dam と sluice は、下流切断で SIGPIPE によって終了している（推定を含む）。この経路では PID ファイルを削除できないので、`--pidfile` の追加は C5 への対応（B.2）と同時か、その後に行う。
+- PID ファイルの作成と削除には lapid を使う（G6）。
 - 終了用シグナルを捕捉するようにしたツールは、C4.3 も満たす必要がある。後始末はシグナルを受けた goroutine から直接行い、データのコピーなどの goroutine が I/O から戻るのを待たない（G2）。
 
 ### B.4 想定する順序
 
 1. この仕様（v1 draft）を共通仕様リポジトリに置く
-2. PID ファイル管理ライブラリを実装する
+2. PID ファイル管理ライブラリ（lapid）を実装する
 3. sigtap を、この仕様の参照実装として策定・実装する
 4. sigtap で見つかった問題をこの仕様に反映し、v1 を確定する
 5. B.2 の変更をツールごとに適用する（非破壊的変更を先に、破壊的変更はマイナーバージョンを上げてまとめて）
@@ -519,3 +556,4 @@ func (p *PIDFile) Remove() error {
 |---|---|---|
 | draft r1 | 2026-12-06 | 初版 |
 | draft r2 | 2026-12-06 | レビューを反映。C3 と C4.1 の `128+n` の例外を整理。C4.1 の「無視されていたシグナル」を SIGINT と SIGHUP に限定。C4.3（ブロックしている I/O と終了処理）を追加。C6 に診断の書き込みが処理を止めない規則を追加。C7 に元の番号のファイル記述子の扱いを追加。O1 に置き場所の前提と削除失敗の扱いを追加。O2.4 に呼び出し元の契約を追加。O3 の `timestamp` の記述を修正。O5 に準備完了の通知を追加。G2（空の `Notify` の不具合、I/O を待たない後始末）、G5（元の番号への CLOEXEC）、G6（`Lstat`、`Remove` の冪等化とエラーの返却）を修正。付録A-9、付録B の pipewisp の行を追加 |
+| draft r3 | 2026-12-07 | O1 に「exec による置き換え」（削除に失敗した場合の exec の中止を含む）「パスの解決」「対応 OS」「作成と終了の同期」を追加し、削除の規則から exec の前の削除を参照。空のパスを起動前検証の誤りとする。G6 に、起動前検証での OS の判定と絶対パス化、作成と終了の同期、exec の前の削除の手順を追加。G6 のコードを、参照実装 lapid への参照と実装上の判断の説明に置き換え。B.3、B.4 に lapid を反映 |
