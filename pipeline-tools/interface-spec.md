@@ -522,7 +522,7 @@ lapid の実装上の判断とその理由:
 
 | 番号 | 事項 | メモ |
 |---|---|---|
-| A-1 | Windows での終了用シグナルと下流切断の扱い | Windows には re-raise に相当する仕組みがない。pipewisp は Ctrl-C を 130 で返している。v1 で定めるか、ツールごとに任せるか。下流切断は、dam・outage・sluice が Windows で 1（各仕様の D-4）、khsier が Windows でも 0（`ERROR_BROKEN_PIPE`、`ERROR_NO_DATA` を下流切断として扱う。khsier の Q-11）。統一する場合は、下流が正常に終了したという意味は OS に依らないので、Windows でも 0 に揃える方向を検討する |
+| A-1 | Windows での終了用シグナルと下流切断の扱い | Windows には re-raise に相当する仕組みがない。pipewisp は Ctrl-C を 130 で返している。v1 で定めるか、ツールごとに任せるか。下流切断は、dam・outage・sluice が Windows で 1（各仕様の D-4）、khsier と pipewisp が Windows でも 0（`EPIPE`、`ERROR_BROKEN_PIPE`、`ERROR_NO_DATA` を下流切断として扱う。khsier の Q-11、pipewisp の既存の契約。zaubermaerchen/pipewisp#100）。pipewisp の Windows の Ctrl-C の 130 も、pipewisp の既存の契約として維持する（同 Q-3）。統一する場合は、下流が正常に終了したという意味は OS に依らないので、Windows でも 0 に揃える方向を検討する |
 | A-2 | SIGHUP を、すべてのツールで終了用シグナルとして扱うか | 端末の切断以外の用途（設定の再読み込みなど）に使いたいツールが出てきた場合の扱い |
 | A-3 | `capabilities` の形式 | 案: `{"pidfile": true, "events_fd": {"profile": "best-effort"}}`。sigtap がこの形式で実装した（使えない機能は含めない。OpenBSD と AIX では `events_fd` を含めず、Unix 以外では空のオブジェクト）。v1 でこの形式に確定し、MUST に引き上げるかを決める |
 | A-4 | khsier の既定のイベント出力（標準エラー出力）を、C6 の例外として残すか | **解決**。C6 の例外として残す。khsier の仕様で機械向けインターフェースとして明示し、C6 の例外の明記事項（診断とイベントの区別、プロファイル、途中で切れた最後の行、保証の対象外）を書く。イベントの書き込みの失敗は、C5 の「標準エラー出力への書き込みの失敗」ではなく O2 に従う（docs#6） |
